@@ -56,6 +56,47 @@ const out = (t, r) => { const o = { id: r.id }; for (const k in t.cols) o[k] = r
 app.param('c', (req, res, next, c) => { if (!T[c]) return res.sendStatus(404); req.t = T[c]; next(); });
 app.param('id', (req, res, next, id) => { if (!/^\d+$/.test(id)) return res.sendStatus(400); next(); });
 const h = fn => async (req, res) => { try { await fn(req, res); } catch (e) { console.error(e); res.sendStatus(500); } };
+// تصدير Excel منسّق (XLSX) مع الشعار
+app.get('/api/export.xlsx', h(async (req, res) => {
+  let ExcelJS; try { ExcelJS = require('exceljs'); } catch (e) { return res.status(500).send('exceljs is not installed'); }
+  const from = Number(req.query.from) || 0, to = Number(req.query.to) || 8.64e15 / 1000;
+  const r = await pool.query('SELECT * FROM complaints WHERE "at" >= $1 AND "at" <= $2 ORDER BY "at" DESC', [from, to]);
+  const rows = r.rows.map(x => out(T.complaints, x));
+  const ST = { new: 'جديدة', rev: 'قيد المراجعة', done: 'تم الحل', rej: 'مرفوضة' }, SV = { low: 'منخفضة', mid: 'متوسطة', high: 'عالية' };
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('الشكاوى', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 4 }] });
+  ws.columns = [{ width: 6 }, { width: 14 }, { width: 24 }, { width: 22 }, { width: 18 }, { width: 22 }, { width: 12 }, { width: 16 }, { width: 60 }];
+  const m = /data:image\/png;base64,([A-Za-z0-9+\/=]+)/.exec(LOGIN_HTML);
+  if (m) { const id = wb.addImage({ base64: m[1], extension: 'png' }); ws.addImage(id, { tl: { col: 0.1, row: 0.15 }, ext: { width: 200, height: 52 } }); }
+  ws.getRow(1).height = 30; ws.getRow(2).height = 26; ws.getRow(3).height = 8; ws.getRow(4).height = 26;
+  ws.mergeCells('C1:I1'); ws.mergeCells('C2:I2');
+  Object.assign(ws.getCell('C1'), { value: 'تقرير الشكاوى الداخلية - DROVA Express' });
+  ws.getCell('C1').font = { bold: true, size: 16, color: { argb: 'FFD40000' } };
+  ws.getCell('C1').alignment = { horizontal: 'right', vertical: 'middle' };
+  const fd = t => new Date(t).toLocaleDateString('en-GB');
+  ws.getCell('C2').value = 'الفترة: ' + (from ? fd(from) : 'البداية') + ' إلى ' + (req.query.to ? fd(to) : 'اليوم') + ' | عدد الشكاوى: ' + rows.length;
+  ws.getCell('C2').font = { size: 11, color: { argb: 'FF555555' } };
+  ws.getCell('C2').alignment = { horizontal: 'right', vertical: 'middle' };
+  const border = { top: { style: 'thin', color: { argb: 'FFD9D9D9' } }, bottom: { style: 'thin', color: { argb: 'FFD9D9D9' } }, left: { style: 'thin', color: { argb: 'FFD9D9D9' } }, right: { style: 'thin', color: { argb: 'FFD9D9D9' } } };
+  const hdr = ws.getRow(4); hdr.values = ['#', 'التاريخ', 'العامل', 'المحطة', 'القسم', 'النوع', 'الخطورة', 'الحالة', 'التفاصيل'];
+  hdr.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD40000' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; c.border = border; });
+  rows.forEach((x, i) => {
+    const row = ws.addRow([i + 1, x.at ? new Date(x.at) : '', x.worker, x.stn, x.dept, x.cat, SV[x.sev] || '', ST[x.status] || '', x.desc]);
+    row.eachCell({ includeEmpty: true }, (c, n) => {
+      c.border = border; c.alignment = { horizontal: n === 1 || n === 2 || n === 7 || n === 8 ? 'center' : 'right', vertical: 'top', wrapText: true };
+      if (i % 2) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF7F7F4' } };
+    });
+    row.getCell(2).numFmt = 'yyyy-mm-dd'; row.getCell(3).font = { bold: true };
+    const sev = { high: ['FFFCEBEB', 'FFA32D2D'], mid: ['FFFAEEDA', 'FF854F0B'], low: ['FFFDE8E8', 'FFD40000'] }[x.sev];
+    if (sev) { row.getCell(7).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sev[0] } }; row.getCell(7).font = { color: { argb: sev[1] }, bold: true }; }
+  });
+  ws.autoFilter = { from: 'A4', to: 'I4' };
+  ws.pageSetup = { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="complaints-report.xlsx"');
+  await wb.xlsx.write(res); res.end();
+}));
 app.get('/api/:c', h(async (req, res) => {
   const r = await pool.query(`SELECT * FROM ${req.t.table} ORDER BY id DESC`);
   res.json(r.rows.map(x => out(req.t, x)));
