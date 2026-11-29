@@ -1,14 +1,19 @@
-# منصة شكاوى DROVA Express (MySQL)
+# منصة شكاوى DROVA Express (PostgreSQL)
 
-## التشغيل
-1. ثبّت Node.js 18 أو أحدث، ثم شغّل: `npm install`
-2. أنشئ الجداول في MySQL: `mysql -u USER -p < schema.sql`
-3. انسخ `.env.example` إلى `.env` وعدّل بيانات الاتصال وكلمة المرور (`ADMIN_PASSWORD`).
-4. شغّل: `npm start` ثم افتح `http://localhost:3000`
+الجداول تُنشأ تلقائيًا عند تشغيل الخادم، فلا تحتاج أي أداة لإدارة القاعدة.
 
-عند فتح الصفحة يطلب المتصفح اسم مستخدم (أي اسم) وكلمة المرور من `ADMIN_PASSWORD`.
+## تشغيل محلي
+1. ثبّت Node.js 18 أو أحدث، ووفّر قاعدة PostgreSQL (محلية أو سحابية).
+2. انسخ `.env.example` إلى `.env` وضع فيه `DATABASE_URL` (أو حقول DB_) و`ADMIN_PASSWORD`.
+3. نفّذ `npm install` ثم `npm start` وافتح http://localhost:3000
+   وستظهر صفحة تسجيل الدخول: البريد المسموح هو servicecommercialdrova@gmail.com وكلمة المرور هي ADMIN_PASSWORD.
 
-## ملاحظات
-- للنشر على الإنترنت استخدم HTTPS (مثل Nginx أو Caddy أمام التطبيق) حتى لا تنتقل كلمة المرور بدون تشفير.
-- التحديث تلقائي كل 5 ثوانٍ.
-- كلمة مرور واحدة لكل المستخدمين. إن احتجت حسابات منفصلة وصلاحيات فهذا تطوير إضافي.
+## النشر على Render (مجاني)
+1. أنشئ مستودعًا على GitHub وارفع محتوى المجلد إليه (.gitignore يمنع رفع .env).
+2. أنشئ قاعدة PostgreSQL سحابية (مثل Supabase أو Neon) وانسخ رابط الاتصال.
+3. في Render: New ثم Web Service، واربط المستودع، واختر الخطة Free.
+   Build Command: `npm install` ، Start Command: `npm start`
+4. في Environment أضف: DATABASE_URL (رابط القاعدة) وDB_SSL=true وADMIN_PASSWORD.
+5. افتح الرابط الذي يعطيك إياه Render.
+
+ملاحظة: الخطة المجانية تُوقف الخدمة بعد 15 دقيقة بلا زيارات، وأول زيارة بعدها تستغرق نحو دقيقة.
