@@ -80,6 +80,90 @@ app.post('/public/submit', h(async (req, res) => {
   res.status(201).json({ ok: true, code });
 }));
 
+// ===== بوت Telegram: تنبيهات + أوامر (اختياري) =====
+const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+const TG_ALLOWED = new Set([process.env.TELEGRAM_CHAT_ID].concat((process.env.TELEGRAM_ALLOWED_IDS || '').split(',')).map(x => String(x || '').trim()).filter(Boolean));
+const TG_SECRET = TG_TOKEN ? crypto.createHash('sha256').update('tg:' + TG_TOKEN).digest('hex').slice(0, 40) : '';
+const tgApi = (method, body) => fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+const TG_ST = { new: 'جديدة', rev: 'قيد المراجعة', done: 'تم الحل', rej: 'مرفوضة' };
+const TG_SV = { low: 'منخفضة', mid: 'متوسطة', high: 'عالية' };
+const TG_ALIAS = { 'شكوى': 'c', 'شكوي': 'c', 'متأخرة': 'late', 'متاخرة': 'late', 'جديدة': 'new', 'ملخص': 'summary', 'ملاحظة': 'note', 'حالة': 'status', 'مساعدة': 'help', 'start': 'help' };
+const TG_STAT = { new: 'new', rev: 'rev', done: 'done', rej: 'rej', 'جديدة': 'new', 'مراجعة': 'rev', 'تم': 'done', 'محلولة': 'done', 'حل': 'done', 'مرفوضة': 'rej' };
+const tgCode = id => 'DR-' + String(id).padStart(4, '0');
+const tgDate = t => t ? new Date(Number(t)).toLocaleDateString('en-GB') : '-';
+const tgNum = s => parseInt(String(s || '').replace(/^DR-?/i, ''), 10);
+const tgAudit = (act, id, info) => audit({ user: { id: null, name: 'Telegram' } }, act, 'complaints', id, info);
+async function tgHandle(text) {
+  const parts = text.replace(/^\//, '').split(/\s+/);
+  let cmd = (parts.shift() || '').replace(/@\w+$/, '').toLowerCase(); cmd = TG_ALIAS[cmd] || cmd;
+  switch (cmd) {
+    case 'help': return ['أوامر البوت:', '/summary - ملخص الشكاوى', '/late - الشكاوى المتأخرة', '/new - الشكاوى الجديدة',
+      '/c 13 - تفاصيل الشكوى DR-0013', '/note 13 نص - إضافة ملاحظة متابعة', '/status 13 done - تغيير الحالة (new, rev, done, rej)'].join('\n');
+    case 'c': {
+      const n = tgNum(parts[0]); if (!n) return 'اكتب رقم الشكوى، مثل: /c 13';
+      const r = (await pool.query('SELECT * FROM complaints WHERE id = $1', [n])).rows[0];
+      if (!r) return 'لا توجد شكوى بهذا الرقم.';
+      const nt = (await pool.query('SELECT txt, "at" FROM complaint_notes WHERE cid = $1 ORDER BY id DESC LIMIT 3', [n])).rows;
+      const late = r.due && Number(r.due) < Date.now() && r.status !== 'done' && r.status !== 'rej';
+      return [tgCode(r.id) + ' - ' + (TG_ST[r.status] || TG_ST.new) + (late ? ' (متأخرة)' : ''),
+        'العامل: ' + r.worker, 'المحطة: ' + (r.stn || '-'), 'النوع: ' + (r.cat || '-'), 'الخطورة: ' + (TG_SV[r.sev] || '-'),
+        'المسؤول: ' + (r.assignee || '-'), 'الاستحقاق: ' + tgDate(r.due), 'الشحنة: ' + (r.trk || '-'),
+        'التفاصيل: ' + String(r.details || '').slice(0, 400),
+        nt.length ? '\nآخر الملاحظات:\n' + nt.map(x => '- ' + tgDate(x.at) + ': ' + String(x.txt).slice(0, 200)).join('\n') : ''].join('\n');
+    }
+    case 'late': {
+      const rs = (await pool.query("SELECT id, worker, stn, due FROM complaints WHERE due IS NOT NULL AND due < $1 AND status NOT IN ('done','rej') ORDER BY due LIMIT 15", [Date.now()])).rows;
+      if (!rs.length) return 'لا توجد شكاوى متأخرة.';
+      return 'الشكاوى المتأخرة (' + rs.length + '):\n' + rs.map(r => tgCode(r.id) + ' - ' + r.worker + ' - ' + (r.stn || '-') + ' - استحقاق ' + tgDate(r.due)).join('\n');
+    }
+    case 'new': {
+      const rs = (await pool.query("SELECT id, worker, stn, cat FROM complaints WHERE status = 'new' ORDER BY id DESC LIMIT 10")).rows;
+      if (!rs.length) return 'لا توجد شكاوى جديدة.';
+      return 'الشكاوى الجديدة (' + rs.length + '):\n' + rs.map(r => tgCode(r.id) + ' - ' + r.worker + ' - ' + (r.stn || '-') + ' - ' + (r.cat || '')).join('\n');
+    }
+    case 'summary': {
+      const c = (await pool.query('SELECT status, COUNT(*)::int AS n FROM complaints GROUP BY status')).rows;
+      const cnt = s => (c.find(x => (x.status || 'new') === s) || { n: 0 }).n;
+      const late = (await pool.query("SELECT COUNT(*)::int AS n FROM complaints WHERE due IS NOT NULL AND due < $1 AND status NOT IN ('done','rej')", [Date.now()])).rows[0].n;
+      const today = (await pool.query('SELECT COUNT(*)::int AS n FROM complaints WHERE "at" >= $1', [Date.now() - 86400000])).rows[0].n;
+      return ['ملخص الشكاوى:', 'جديدة: ' + cnt('new'), 'قيد المراجعة: ' + cnt('rev'), 'تم الحل: ' + cnt('done'), 'مرفوضة: ' + cnt('rej'), 'متأخرة: ' + late, 'وردت آخر 24 ساعة: ' + today].join('\n');
+    }
+    case 'note': {
+      const n = tgNum(parts[0]), txt = parts.slice(1).join(' ').trim();
+      if (!n || !txt) return 'اكتب: /note 13 نص الملاحظة';
+      if (!(await pool.query('SELECT 1 FROM complaints WHERE id = $1', [n])).rows.length) return 'لا توجد شكوى بهذا الرقم.';
+      await pool.query('INSERT INTO complaint_notes (cid, txt, "at") VALUES ($1,$2,$3)', [n, txt.slice(0, 2000), Date.now()]);
+      tgAudit('create', n, 'ملاحظة من Telegram'); return 'تمت إضافة الملاحظة إلى ' + tgCode(n) + '.';
+    }
+    case 'status': {
+      const n = tgNum(parts[0]), st = TG_STAT[(parts[1] || '').toLowerCase()];
+      if (!n || !st) return 'اكتب: /status 13 done (القيم: new, rev, done, rej)';
+      const r = await pool.query('UPDATE complaints SET status = $1 WHERE id = $2', [st, n]);
+      if (!r.rowCount) return 'لا توجد شكوى بهذا الرقم.';
+      tgAudit('update', n, 'status -> ' + st + ' (Telegram)'); return tgCode(n) + ' أصبحت: ' + TG_ST[st];
+    }
+    default: return 'أمر غير معروف. اكتب /help';
+  }
+}
+app.post('/telegram/hook', (req, res) => {
+  if (!TG_TOKEN || req.get('X-Telegram-Bot-Api-Secret-Token') !== TG_SECRET) return res.sendStatus(403);
+  res.sendStatus(200);
+  const m = (req.body || {}).message; if (!m || !m.text) return;
+  if (![String(m.chat.id), String(m.from && m.from.id)].some(i => TG_ALLOWED.has(i))) { console.log('telegram: unauthorized chat', m.chat.id); return; }
+  tgHandle(m.text.trim()).then(r => tgApi('sendMessage', { chat_id: m.chat.id, text: String(r).slice(0, 3900) })).catch(e => console.error('telegram', e.message));
+});
+function tgInit() {
+  if (!TG_TOKEN) return;
+  const base = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
+  if (!base) { console.log('telegram: set PUBLIC_URL to enable bot commands'); return; }
+  tgApi('setWebhook', { url: base.replace(/\/$/, '') + '/telegram/hook', secret_token: TG_SECRET, allowed_updates: ['message'] })
+    .then(j => console.log('telegram webhook:', j.ok ? 'set' : j.description))
+    .then(() => tgApi('setMyCommands', { commands: [
+      { command: 'summary', description: 'ملخص الشكاوى' }, { command: 'late', description: 'الشكاوى المتأخرة' },
+      { command: 'new', description: 'الشكاوى الجديدة' }, { command: 'c', description: 'تفاصيل شكوى، مثل: /c 13' }, { command: 'help', description: 'المساعدة' }] }))
+    .catch(e => console.error('telegram', e.message));
+}
+
 // ===== بوابة الدخول: كل ما بعدها يتطلب مستخدمًا مفعّلًا =====
 app.use(async (req, res, next) => {
   try {
@@ -257,5 +341,5 @@ const schema = require('fs').readFileSync(path.join(__dirname, 'schema.sql'), 'u
 pool.query(schema).then(async () => {
   const r = await pool.query('SELECT 1 FROM users WHERE LOWER(email) = $1', [EMAIL]);
   if (!r.rows.length) await pool.query("INSERT INTO users (email, name, role, pwd, active, \"at\") VALUES ($1, 'مدير النظام', 'admin', $2, TRUE, $3)", [EMAIL, hashPw(pw), Date.now()]);
-  app.listen(process.env.PORT || 3000, () => console.log('Running on port ' + (process.env.PORT || 3000)));
+  app.listen(process.env.PORT || 3000, () => { console.log('Running on port ' + (process.env.PORT || 3000)); tgInit(); });
 }).catch(e => { console.error('Database error:', e.message); process.exit(1); });
