@@ -66,6 +66,9 @@ button.p{background:var(--ac);border-color:var(--ac);color:#fff}button.del{color
 @media print{#ov{display:none!important}}
 .warn{background:var(--redx);color:var(--red);padding:8px 12px;border-radius:8px;margin:10px 0}
 .mod label{margin-top:10px}
+.gal{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.th{position:relative}
+.th img{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--bd);cursor:pointer;display:block}
+.dx{position:absolute;top:2px;inset-inline-start:2px;padding:0 7px;border-radius:99px;line-height:20px;background:var(--card)}
 </style>
 </head>
 <body>
@@ -100,6 +103,7 @@ button.p{background:var(--ac);border-color:var(--ac);color:#fff}button.del{color
           <div><label for="asg">المسؤول عن المتابعة</label><input id="asg" maxlength="80"></div>
           <div><label for="due">تاريخ الاستحقاق</label><input type="date" id="due"></div>
           <div class="full"><label for="desc">تفاصيل الشكوى</label><textarea id="desc" maxlength="2000"></textarea></div>
+          <div class="full"><label for="cimg">صور مرفقة (اختياري، حتى 6)</label><input type="file" id="cimg" accept="image/*" multiple></div>
           <div class="full"><button class="p" id="add">إرسال الشكوى</button> <button id="ccancel" hidden>إلغاء التعديل</button> <span id="formmsg" class="meta"></span></div>
         </div>
       </div>
@@ -188,7 +192,7 @@ function mkdb(){var subs=[];
         next({docs:rs.map(function(r){return{id:String(r.id),data:function(){return r}}})})
       }).catch(function(e){if(err)err(e)})}
       load();subs.push(load);var t=setInterval(load,5000);return function(){clearInterval(t)}},
-    add:function(d){return api("POST","/api/"+n,d).then(refresh)},
+    add:function(d){return api("POST","/api/"+n,d).then(function(r){refresh();return r})},
     doc:function(id){return{update:function(d){return api("PATCH","/api/"+n+"/"+id,d).then(refresh)},delete:function(){return api("DELETE","/api/"+n+"/"+id).then(refresh)}}}
   };return c}
   return{collection:col}}
@@ -249,7 +253,7 @@ function render(){
 }
 var openId=null,openW=null,editC=null;
 function closeModal(){openId=null;openW=null;$("ov").hidden=true}
-function openModal(r){openW=null;openId=r.id;$("ov").hidden=false;renderModal()}
+function openModal(r){openW=null;openId=r.id;delete attC[r.id];$("ov").hidden=false;renderModal()}
 function renderModal(){
   if(openW!=null){renderWorkerModal();return}
   if(openId==null)return;
@@ -265,6 +269,7 @@ function renderModal(){
   var info=[["العامل",r.worker],["المحطة",r.stn],["القسم",r.dept],["النوع",r.cat],["المسؤول",r.assignee],["رقم الشحنة",r.trk],["هاتف الزبون",r.cphone],["الاستحقاق",fmt(r.due)],["تاريخ التسجيل",fmt(r.at)],["المصدر",r.src==="public"?"النموذج العام":"داخلي"],["المُبلِّغ",r.src==="public"?(r.reporter||"مجهول"):""]];
   var g=el("div","kv");info.forEach(function(p){var d=el("div");d.appendChild(el("small",null,p[0]));d.appendChild(el("div",null,p[1]||"—"));g.appendChild(d)});b.appendChild(g);
   b.appendChild(el("div","desc",r.desc||""));
+  renderAtt(b,r);
   var ed=el("button",null,"تعديل الشكوى");ed.onclick=function(){editComplaint(r)};if(CAN)b.appendChild(ed);
   b.appendChild(el("div","rep-h","سجل المتابعة"));
   var ta=document.createElement("textarea");ta.id="nt";ta.placeholder="اكتب ملاحظة متابعة (مثل: تم الاتصال بالعامل وتسجيل إنذار)";ta.style.minHeight="60px";ta.value=keep;if(CAN)b.appendChild(ta);
@@ -276,7 +281,7 @@ function renderModal(){
   l.forEach(function(n){var d=el("div","note");d.appendChild(el("div","meta",new Date(n.at).toLocaleString("ar")));d.appendChild(el("div",null,n.text));b.appendChild(d)});
 }
 function setCat(v){var s=$("cat"),f=false;v=v||"أخرى";for(var i=0;i<s.options.length;i++)if(s.options[i].value===v)f=true;if(!f){var o=el("option",null,v);o.value=v;s.appendChild(o)}s.value=v}
-function resetC(){editC=null;["worker","dept","desc","asg","due","trk","cphone"].forEach(function(i){$(i).value=""});$("ctitle").textContent="تسجيل شكوى جديدة";$("add").textContent="إرسال الشكوى";$("ccancel").hidden=true}
+function resetC(){editC=null;["worker","dept","desc","asg","due","trk","cphone"].forEach(function(i){$(i).value=""});$("cimg").value="";$("ctitle").textContent="تسجيل شكوى جديدة";$("add").textContent="إرسال الشكوى";$("ccancel").hidden=true}
 function editComplaint(r){
   editC=r;closeModal();$("cform").hidden=false;
   $("worker").value=r.worker||"";$("cst").value=r.stn||"";$("dept").value=r.dept||"";setCat(r.cat);$("sev").value=r.sev||"mid";
@@ -498,6 +503,45 @@ $("pwb").onclick=function(){
   };
   b.appendChild(go);
 };
+var attC={},attBusy={};
+function loadAtt(cid,force){if(attBusy[cid]||(attC[cid]&&!force))return;attBusy[cid]=1;
+  api("GET","/api/att-list/"+cid).then(function(l){attC[cid]=l;attBusy[cid]=0;if(String(openId)===String(cid))renderModal()}).catch(function(){attBusy[cid]=0})}
+function renderAtt(b,r){
+  var l=attC[r.id];if(!l){loadAtt(r.id);return}
+  if(!l.length&&!CAN)return;
+  b.appendChild(el("div","rep-h","الصور المرفقة ("+l.length+")"));
+  var g=el("div","gal");
+  l.forEach(function(a){
+    var w=el("div","th"),im=document.createElement("img");im.src="/api/attachments/"+a.id;im.alt="";im.onclick=function(){window.open(im.src,"_blank")};w.appendChild(im);
+    if(CAN){var x=el("button","dx","×");x.title="حذف الصورة";x.onclick=function(){if(confirm("حذف هذه الصورة؟"))fetch("/api/attachments/"+a.id,{method:"DELETE"}).then(function(){loadAtt(r.id,true)})};w.appendChild(x)}
+    g.appendChild(w);
+  });
+  b.appendChild(g);
+  if(CAN&&l.length<6){var inp=document.createElement("input");inp.type="file";inp.accept="image/*";inp.multiple=true;
+    inp.onchange=function(){var fs=[].slice.call(inp.files);if(fs.length)uploadFiles(r.id,fs).then(function(){loadAtt(r.id,true)})};b.appendChild(inp)}
+}
+function shrink(file){
+  var tries=[[1280,.72],[1000,.6],[800,.5]];
+  return new Promise(function(ok,no){
+    var img=new Image(),u=URL.createObjectURL(file);
+    img.onload=function(){var i=0;(function step(){
+      var t=tries[i],s=Math.min(1,t[0]/Math.max(img.width,img.height)),c=document.createElement("canvas");
+      c.width=Math.max(1,Math.round(img.width*s));c.height=Math.max(1,Math.round(img.height*s));c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+      c.toBlob(function(b){
+        if(!b){no(new Error("x"));return}
+        if(b.size>850*1024&&i<tries.length-1){i++;step();return}
+        URL.revokeObjectURL(u);b.size>900*1024?no(new Error("big")):ok(b);
+      },"image/jpeg",t[1]);
+    })()};
+    img.onerror=function(){URL.revokeObjectURL(u);no(new Error("bad"))};img.src=u;
+  });
+}
+function uploadFiles(cid,files){
+  var bad=0;
+  return files.reduce(function(p,f){return p.then(function(){
+    return shrink(f).then(function(b){return fetch("/api/attachments/"+cid+"?name="+encodeURIComponent(f.name||"image.jpg"),{method:"POST",headers:{"Content-Type":"image/jpeg"},body:b}).then(function(r){if(!r.ok)bad++})}).catch(function(){bad++});
+  })},Promise.resolve()).then(function(){delete attC[cid];if(bad)alert("تعذّر رفع "+bad+" صورة (الحد 6 صور لكل شكوى، ويجب أن تكون الملفات صورًا).")});
+}
 $("q").oninput=render;$("fs").onchange=render;
 $("ccancel").onclick=resetC;
 $("add").onclick=function(){
@@ -505,8 +549,9 @@ $("add").onclick=function(){
   if(!w||!d){$("formmsg").textContent="اسم العامل وتفاصيل الشكوى مطلوبان.";return}
   var rec={worker:w,dept:$("dept").value.trim(),cat:$("cat").value,sev:$("sev").value,desc:d,stn:$("cst").value,assignee:$("asg").value.trim(),trk:$("trk").value.trim(),cphone:$("cphone").value.trim(),due:$("due").value?new Date($("due").value+"T23:59:59").getTime():""};
   $("add").disabled=true;
-  var p=editC?db.collection("complaints").doc(editC.id).update(rec):db.collection("complaints").add(Object.assign({status:"new",at:Date.now()},rec));
-  p.then(function(){$("formmsg").textContent="";resetC();$("cform").hidden=true}).catch(fail).then(function(){$("add").disabled=false});
+  var files=[].slice.call($("cimg").files),eid=editC?editC.id:null;
+  var p=editC?db.collection("complaints").doc(editC.id).update(rec).then(function(){return{id:eid}}):db.collection("complaints").add(Object.assign({status:"new",at:Date.now()},rec));
+  p.then(function(r){if(files.length&&r&&r.id){$("formmsg").textContent="جارٍ رفع الصور…";return uploadFiles(r.id,files)}}).then(function(){$("formmsg").textContent="";resetC();$("cform").hidden=true}).catch(fail).then(function(){$("add").disabled=false});
 };
 $("mx").onclick=closeModal;
 $("ov").onclick=function(e){if(e.target===$("ov"))closeModal()};
