@@ -13,3 +13,32 @@ CREATE TABLE IF NOT EXISTS complaints (
 );
 CREATE INDEX IF NOT EXISTS complaints_status_idx ON complaints (status);
 CREATE INDEX IF NOT EXISTS complaints_at_idx ON complaints ("at");
+
+ALTER TABLE complaints ADD COLUMN IF NOT EXISTS assignee VARCHAR(200);
+ALTER TABLE complaints ADD COLUMN IF NOT EXISTS due BIGINT;
+CREATE TABLE IF NOT EXISTS complaint_notes (
+  id SERIAL PRIMARY KEY,
+  cid INT NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+  txt TEXT NOT NULL,
+  "at" BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notes_cid_idx ON complaint_notes (cid);
+
+ALTER TABLE complaints ADD COLUMN IF NOT EXISTS src VARCHAR(20);
+ALTER TABLE complaints ADD COLUMN IF NOT EXISTS reporter VARCHAR(200);
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  email VARCHAR(200) NOT NULL UNIQUE,
+  name VARCHAR(200),
+  role VARCHAR(20) NOT NULL DEFAULT 'viewer',
+  stn VARCHAR(200),
+  pwd VARCHAR(300) NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  "at" BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit (
+  id SERIAL PRIMARY KEY,
+  uid INT, uname VARCHAR(200), act VARCHAR(40), ent VARCHAR(40), eid VARCHAR(40), info TEXT,
+  "at" BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_at_idx ON audit ("at");
