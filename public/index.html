@@ -123,6 +123,7 @@ button.p{background:var(--ac);border-color:var(--ac);color:#fff}button.del{color
           <div><label for="wst">المحطة (الولاية)</label><select id="wst"></select></div>
           <div><label for="wd">المنطقة / الحي</label><input id="wd" maxlength="80"></div>
           <div><label for="wp">الهاتف (اختياري)</label><input id="wp" maxlength="30" inputmode="tel"></div>
+          <div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--tx)"><input type="checkbox" id="wwa" style="width:auto"> وافق السائق على استلام إشعارات الشكاوى عبر واتساب</label></div>
           <div class="full"><button class="p" id="wadd">تسجيل العامل</button> <button id="wcancel" hidden>إلغاء التعديل</button> <span id="wmsg" class="meta"></span></div>
         </div>
       </div>
@@ -366,9 +367,9 @@ function renderWorkers(){
     if(CAN)dc.appendChild(bt);tb.appendChild(tr);
   });
 }
-function resetW(){editW=null;["wn","wj","wd","wp","wpl"].forEach(function(i){$(i).value=""});$("wv").value="";$("wtitle").textContent="تسجيل عامل جديد";$("wadd").textContent="تسجيل العامل";$("wcancel").hidden=true}
+function resetW(){editW=null;["wn","wj","wd","wp","wpl"].forEach(function(i){$(i).value=""});$("wv").value="";$("wwa").checked=false;$("wtitle").textContent="تسجيل عامل جديد";$("wadd").textContent="تسجيل العامل";$("wcancel").hidden=true}
 function editWorker(w){
-  editW=w;$("wform").hidden=false;$("wn").value=w.name||"";$("wj").value=w.job||"";$("wst").value=w.stn||"";$("wd").value=w.dept||"";$("wp").value=w.phone||"";$("wv").value=w.veh||"";$("wpl").value=w.plate||"";
+  editW=w;$("wform").hidden=false;$("wn").value=w.name||"";$("wj").value=w.job||"";$("wst").value=w.stn||"";$("wd").value=w.dept||"";$("wp").value=w.phone||"";$("wv").value=w.veh||"";$("wpl").value=w.plate||"";$("wwa").checked=!!w.wa;
   $("wtitle").textContent="تعديل بيانات العامل";$("wadd").textContent="حفظ التعديلات";$("wcancel").hidden=false;
   $("wmsg").textContent="تغيير الاسم لا يغيّر اسمه في الشكاوى السابقة.";$("wform").scrollIntoView({behavior:"smooth"});
 }
@@ -377,7 +378,7 @@ $("wadd").onclick=function(){
   var n=$("wn").value.trim();
   if(!n){$("wmsg").textContent="اسم العامل مطلوب.";return}
   if(ws.some(function(w){return w.name===n&&(!editW||w.id!==editW.id)})){$("wmsg").textContent="هذا العامل مسجّل مسبقاً.";return}
-  var rec={name:n,stn:$("wst").value,job:$("wj").value.trim(),veh:$("wv").value,plate:$("wpl").value.trim(),dept:$("wd").value.trim(),phone:$("wp").value.trim()};
+  var rec={name:n,stn:$("wst").value,job:$("wj").value.trim(),veh:$("wv").value,plate:$("wpl").value.trim(),wa:$("wwa").checked?"true":"false",dept:$("wd").value.trim(),phone:$("wp").value.trim()};
   $("wadd").disabled=true;
   var p=editW?db.collection("workers").doc(editW.id).update(rec):db.collection("workers").add(Object.assign({at:Date.now()},rec));
   p.then(function(){$("wmsg").textContent=editW?"تم حفظ التعديلات.":"تم تسجيل العامل.";resetW()})
@@ -413,9 +414,9 @@ document.querySelectorAll("#tabs button").forEach(function(b){b.onclick=function
   document.querySelectorAll("#tabs button").forEach(function(x){x.classList.toggle("on",x===b)});
   ["p-c","p-w","p-r","p-u","p-a"].forEach(function(id){$(id).hidden=id!==b.dataset.t});
 }});
-var ME=null,CAN=false,us=[],au=[],sigU="",sigA="",editU=null;
+var TH=5,WA_AUTO=false,ME=null,CAN=false,us=[],au=[],sigU="",sigA="",editU=null;
 var ROLEN={admin:"مدير النظام",manager:"مدير",viewer:"مشاهد"};
-var ACTN={create:"إضافة",update:"تعديل","delete":"حذف",login:"دخول"},ENTN={complaints:"شكوى",workers:"عامل",complaint_notes:"ملاحظة",user:"مستخدم"};
+var ACTN={create:"إضافة",update:"تعديل","delete":"حذف",login:"دخول"},ENTN={complaints:"شكوى",workers:"عامل",complaint_notes:"ملاحظة",user:"مستخدم",worker_alert:"تنبيه سائق",attachments:"صورة"};
 function applyRole(){
   $("who").textContent=(ME.name||ME.email)+" · "+(ROLEN[ME.role]||"")+(ME.stn?" · "+ME.stn:"");
   if(!CAN){$("newc").hidden=true;$("neww").hidden=true}
@@ -470,6 +471,7 @@ $("uadd").onclick=function(){
 $("sublink").value=location.origin+"/submit";
 $("subcp").onclick=function(){try{navigator.clipboard.writeText($("sublink").value);$("subcp").textContent="تم النسخ"}catch(e){$("sublink").select()}};
 $("bk").onclick=function(){location.href="/api/backup.json"};
+function waNum(p){var m=/^(?:\+213|00213|0)([567]\d{8})$/.exec(String(p||"").replace(/[\s.\-()]/g,""));return m?"213"+m[1]:""}
 function openWorker(n){openId=null;openW=n;$("ov").hidden=false;renderModal()}
 function renderWorkerModal(){
   var w=ws.filter(function(x){return x.name===openW})[0]||{name:openW};
@@ -480,6 +482,19 @@ function renderWorkerModal(){
   var g=el("div","kv");[["الوظيفة",w.job],["المركبة",w.veh],["اللوحة",w.plate],["المحطة",w.stn],["القسم",w.dept],["الهاتف",w.phone],["عدد الشكاوى",String(l.length)],["غير المحلولة",String(open)]].forEach(function(p){
     var d=el("div");d.appendChild(el("small",null,p[0]));d.appendChild(el("div",null,p[1]||"—"));g.appendChild(d)});b.appendChild(g);
   if(l.length>=3)b.appendChild(el("div","warn","تنبيه: "+l.length+" شكاوى مسجّلة على هذا العامل."));
+  var valid=l.filter(function(r){return r.status!=="rej"});
+  if(valid.length>=TH){
+    var msg="السلام عليكم "+openW+"،\nبلغ عدد الشكاوى المسجّلة عليك "+valid.length+" شكاوى لدى DROVA Express:\n"+valid.slice().reverse().slice(0,12).map(function(r,i){return (i+1)+") "+code(r)+" - "+new Date(r.at).toLocaleDateString("en-GB")+" - "+(r.cat||"-")+" ("+(ST[r.status]||ST.new)+")"}).join("\n")+"\nيرجى التواصل مع الإدارة.";
+    var box=el("div","card");box.style.margin="10px 0";
+    box.appendChild(el("div","rep-h","ملخص الشكاوى للسائق (بلغ الحد: "+TH+")"));
+    box.appendChild(el("div","desc",msg));
+    var num=waNum(w.phone),bar=el("div","bar");
+    if(num&&CAN){var wb=el("button","p","إرسال عبر واتساب");wb.onclick=function(){window.open("https://wa.me/"+num+"?text="+encodeURIComponent(msg),"_blank")};bar.appendChild(wb)}
+    var cb=el("button",null,"نسخ الملخص");cb.onclick=function(){try{navigator.clipboard.writeText(msg);cb.textContent="تم النسخ"}catch(e){}};bar.appendChild(cb);
+    box.appendChild(bar);
+    box.appendChild(el("div","meta",num?(w.wa?"السائق وافق على إشعارات واتساب"+(WA_AUTO?"، والإرسال التلقائي مفعّل.":"، والإرسال التلقائي غير مفعّل في الخادم."):"السائق لم يوافق بعد على إشعارات واتساب (يُرسل يدويًا فقط)."):"لا يوجد رقم موبايل صالح للسائق."));
+    b.appendChild(box);
+  }
   b.appendChild(el("div","rep-h","سجل الشكاوى"));
   if(!l.length)b.appendChild(el("div","meta","لا توجد شكاوى."));
   l.forEach(function(r){
@@ -559,7 +574,7 @@ document.onkeydown=function(e){if(e.key==="Escape")closeModal()};
 (async function(){
   db=mkdb();
   if(!db){statusEl.className="msg err";statusEl.textContent="تعذّر الاتصال بالخادم.";return}
-  api("GET","/api/me").then(function(u){ME=u;CAN=u.role!=="viewer";applyRole();start();startWorkers();startNotes();if(u.role==="admin")startAdmin()}).catch(function(){statusEl.hidden=false;statusEl.className="msg err";statusEl.textContent="تعذّر التحقق من الحساب."});
+  api("GET","/api/me").then(function(u){ME=u;CAN=u.role!=="viewer";TH=u.threshold||5;WA_AUTO=!!u.wa;applyRole();start();startWorkers();startNotes();if(u.role==="admin")startAdmin()}).catch(function(){statusEl.hidden=false;statusEl.className="msg err";statusEl.textContent="تعذّر التحقق من الحساب."});
 })();
 </script>
 </body>
