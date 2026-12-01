@@ -88,6 +88,7 @@ app.post('/public/submit', express.json({ limit: '2500kb' }), h(async (req, res)
     const buf = Buffer.from(mm[1], 'base64'); if (!isJpeg(buf) || buf.length > 500 * 1024) continue;
     await pool.query('INSERT INTO attachments (cid, name, mime, size, data, src, "at") VALUES ($1,$2,$3,$4,$5,$6,$7)', [r.rows[0].id, 'customer.jpg', 'image/jpeg', buf.length, buf, 'public', now]);
   }
+  checkWorkerThreshold(String(b.worker || 'غير محدد').slice(0, 200)).catch(e => console.error('threshold', e.message));
   notify('شكوى جديدة من النموذج العام ' + code + '\nالمحطة: ' + (b.stn || '-') + '\nالنوع: ' + (b.cat || '-'));
   res.status(201).json({ ok: true, code });
 }));
@@ -176,6 +177,44 @@ function tgInit() {
     .catch(e => console.error('telegram', e.message));
 }
 
+// ===== تنبيه الحد: عند بلوغ عدد شكاوى السائق الحدّ المقرّر (افتراضيًا 5) =====
+const THRESHOLD = parseInt(process.env.WARN_THRESHOLD, 10) || 5;
+const waPhone = p => { const m = /^(?:\+213|00213|0)([567]\d{8})$/.exec(String(p || '').replace(/[\s.\-()]/g, '')); return m ? '213' + m[1] : ''; };
+const waConfigured = () => !!(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID && process.env.WHATSAPP_TEMPLATE);
+async function waSendTemplate(to, name, summary) { // WhatsApp Business Cloud API (قالب معتمد من Meta)
+  const r = await fetch(`https://graph.facebook.com/${process.env.WHATSAPP_API_VERSION || 'v21.0'}/${process.env.WHATSAPP_PHONE_ID}/messages`, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + process.env.WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template: { name: process.env.WHATSAPP_TEMPLATE, language: { code: process.env.WHATSAPP_LANG || 'ar' },
+      components: [{ type: 'body', parameters: [{ type: 'text', text: name }, { type: 'text', text: summary }] }] } }) });
+  const j = await r.json().catch(() => ({}));
+  return r.ok ? 'أُرسل تلقائيًا' : 'فشل الإرسال: ' + ((j.error && j.error.message) || r.status);
+}
+async function warnWorker(worker, n, alertId) {
+  const rs = (await pool.query("SELECT id, \"at\", cat, status FROM complaints WHERE worker = $1 AND COALESCE(status, 'new') <> 'rej' ORDER BY \"at\" LIMIT 12", [worker])).rows;
+  const w = (await pool.query('SELECT phone, wa_ok FROM workers WHERE name = $1 LIMIT 1', [worker])).rows[0] || {};
+  // الملخص لا يتضمن بيانات الزبائن ولا تفاصيل الشكاوى
+  const lines = rs.map((r, i) => (i + 1) + ') DR-' + String(r.id).padStart(4, '0') + ' - ' + new Date(Number(r.at)).toLocaleDateString('en-GB') + ' - ' + (r.cat || '-') + ' (' + (TG_ST[r.status] || TG_ST.new) + ')');
+  const msg = 'السلام عليكم ' + worker + '،\nبلغ عدد الشكاوى المسجّلة عليك ' + n + ' شكاوى لدى DROVA Express:\n' + lines.join('\n') + '\nيرجى التواصل مع الإدارة.';
+  const phone = waPhone(w.phone);
+  let wa;
+  if (!phone) wa = 'لم يُرسل: لا يوجد رقم موبايل صالح للسائق';
+  else if (!w.wa_ok) wa = 'لم يُرسل تلقائيًا: لم يوافق السائق على إشعارات واتساب';
+  else if (!waConfigured()) wa = 'لم يُرسل تلقائيًا: خدمة واتساب غير مفعّلة في الخادم';
+  else { try { wa = await waSendTemplate(phone, worker, lines.join(' | ').slice(0, 900)); } catch (e) { wa = 'فشل الإرسال: ' + e.message; } }
+  const link = phone ? 'https://wa.me/' + phone + '?text=' + encodeURIComponent(msg) : '';
+  notify('تنبيه: السائق ' + worker + ' بلغ ' + n + ' شكاوى\n' + lines.join('\n') + '\nواتساب: ' + wa + (link && link.length < 3000 ? '\nللإرسال اليدوي بنقرة: ' + link : ''));
+  await pool.query('UPDATE worker_alerts SET wa_status = $1 WHERE id = $2', [wa.slice(0, 200), alertId]);
+  audit({ user: { id: null, name: 'النظام' } }, 'create', 'worker_alert', alertId, worker + ' - ' + n + ' شكاوى - ' + wa);
+}
+async function checkWorkerThreshold(worker) {
+  worker = String(worker || '').trim(); if (!worker || worker === 'غير محدد') return;
+  const n = (await pool.query("SELECT COUNT(*)::int AS n FROM complaints WHERE worker = $1 AND COALESCE(status, 'new') <> 'rej'", [worker])).rows[0].n;
+  if (n < THRESHOLD) return;
+  const ins = await pool.query('INSERT INTO worker_alerts (worker, threshold, cnt, "at") VALUES ($1, $2, $3, $4) ON CONFLICT (worker, threshold) DO NOTHING RETURNING id', [worker, THRESHOLD, n, Date.now()]);
+  if (!ins.rows.length) return; // سبق التنبيه لهذا السائق عند هذا الحد
+  await warnWorker(worker, n, ins.rows[0].id);
+}
+
 // ===== بوابة الدخول: كل ما بعدها يتطلب مستخدمًا مفعّلًا =====
 app.use(async (req, res, next) => {
   try {
@@ -192,7 +231,7 @@ const needAdmin = (req, res, next) => req.user.role === 'admin' ? next() : res.s
 const needWrite = (req, res, next) => (req.user.role === 'admin' || req.user.role === 'manager') ? next() : res.sendStatus(403);
 
 // ===== الحساب والمستخدمون والسجل =====
-app.get('/api/me', (req, res) => res.json(req.user));
+app.get('/api/me', (req, res) => res.json(Object.assign({}, req.user, { threshold: THRESHOLD, wa: waConfigured() })));
 app.post('/api/me/password', h(async (req, res) => {
   const b = req.body || {}, u = (await pool.query('SELECT pwd, email FROM users WHERE id = $1', [req.user.id])).rows[0];
   const old = String(b.old || '');
@@ -277,7 +316,7 @@ app.delete('/api/attachments/:id', needWrite, h(async (req, res) => {
 
 // ===== الشكاوى والعمال والملاحظات =====
 const T = {
-  workers: { table: 'workers', cols: { name: 'name', stn: 'stn', job: 'job', dept: 'dept', phone: 'phone', veh: 'veh', plate: 'plate', at: 'at' } },
+  workers: { table: 'workers', cols: { name: 'name', stn: 'stn', job: 'job', dept: 'dept', phone: 'phone', veh: 'veh', plate: 'plate', wa: 'wa_ok', at: 'at' } },
   complaints: { table: 'complaints', cols: { worker: 'worker', stn: 'stn', dept: 'dept', cat: 'cat', sev: 'sev', status: 'status', desc: 'details', assignee: 'assignee', due: 'due', src: 'src', reporter: 'reporter', trk: 'trk', cphone: 'cphone', at: 'at' } },
   notes: { table: 'complaint_notes', cols: { cid: 'cid', text: 'txt', at: 'at' } }
 };
@@ -353,6 +392,7 @@ app.post('/api/:c', needWrite, h(async (req, res) => {
   const r = await pool.query(`INSERT INTO ${req.t.table} (${ks.map(k => `"${k}"`).join(',')}) VALUES (${ks.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, ks.map(k => d[k]));
   const id = r.rows[0].id;
   audit(req, 'create', req.t.table, id, d.worker ? d.worker + ' - ' + (d.cat || '') : (d.name || ('cid ' + d.cid)));
+  if (req.t.table === 'complaints') checkWorkerThreshold(d.worker).catch(e => console.error('threshold', e.message));
   if (req.t.table === 'complaints' && d.sev === 'high') notify('شكوى عالية الخطورة DR-' + String(id).padStart(4, '0') + '\nالعامل: ' + d.worker + '\nالمحطة: ' + (d.stn || '-') + '\nالنوع: ' + (d.cat || '-'));
   res.status(201).json({ id });
 }));
