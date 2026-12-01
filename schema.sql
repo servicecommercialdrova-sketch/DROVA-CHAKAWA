@@ -59,3 +59,14 @@ CREATE TABLE IF NOT EXISTS attachments (
   "at" BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS att_cid_idx ON attachments (cid);
+
+ALTER TABLE workers ADD COLUMN IF NOT EXISTS wa_ok BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS worker_alerts (
+  id SERIAL PRIMARY KEY,
+  worker VARCHAR(200) NOT NULL,
+  threshold INT NOT NULL,
+  cnt INT,
+  wa_status VARCHAR(200),
+  "at" BIGINT NOT NULL,
+  UNIQUE (worker, threshold)
+);
