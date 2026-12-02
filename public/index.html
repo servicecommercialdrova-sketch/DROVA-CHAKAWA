@@ -174,7 +174,11 @@ button.p{background:var(--ac);border-color:var(--ac);color:#fff}button.del{color
     </section>
 
     <section id="p-a" hidden>
-      <div class="meta">آخر 300 عملية</div>
+      <div class="bar"><span class="meta" style="flex:1;margin:0">آخر 300 عملية على الشكاوى. يبقى أثر في السجل لكل عملية محو.</span>
+        <select id="apf" style="width:auto"><option value="">كل الأنواع</option><option value="export">استخراج</option><option value="create">إضافة</option><option value="update">تعديل</option><option value="delete">حذف</option></select>
+        <select id="apd" style="width:auto"><option value="30">أقدم من 30 يومًا</option><option value="90">أقدم من 90 يومًا</option><option value="180">أقدم من 180 يومًا</option><option value="365">أقدم من سنة</option><option value="0">كل العمليات</option></select>
+        <button class="del" id="apb">محو العمليات</button></div>
+      <div class="meta" id="apm"></div>
       <div class="tw"><table class="tbl" id="atbl" style="min-width:760px"></table></div>
     </section>
   </div>
@@ -342,6 +346,7 @@ $("csv").onclick=async function(){
   var data="\ufeffsep=,\r\n"+lines.join("\r\n");
   try{
     var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data],{type:"text/csv;charset=utf-8"}));a.download="complaints-report.csv";document.body.appendChild(a);a.click();a.remove();
+    fetch("/api/log-export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({count:rs.length})}).catch(function(){});
     $("repmsg").textContent="";
   }catch(e){$("repmsg").textContent="لم يتم حفظ الملف."}
 };
@@ -416,7 +421,7 @@ document.querySelectorAll("#tabs button").forEach(function(b){b.onclick=function
 }});
 var TH=5,WA_AUTO=false,ME=null,CAN=false,us=[],au=[],sigU="",sigA="",editU=null;
 var ROLEN={admin:"مدير النظام",manager:"مدير",viewer:"مشاهد"};
-var ACTN={create:"إضافة",update:"تعديل","delete":"حذف",login:"دخول"},ENTN={complaints:"شكوى",workers:"عامل",complaint_notes:"ملاحظة",user:"مستخدم",worker_alert:"تنبيه سائق",attachments:"صورة"};
+var ACTN={create:"إضافة",update:"تعديل","delete":"حذف",login:"دخول",logout:"خروج",fail:"دخول فاشل","export":"استخراج"},ENTN={complaints:"شكوى",workers:"عامل",complaint_notes:"ملاحظة",user:"مستخدم",worker_alert:"تنبيه سائق",attachments:"صورة",audit:"سجل العمليات",backup:"نسخة احتياطية"};
 function applyRole(){
   $("who").textContent=(ME.name||ME.email)+" · "+(ROLEN[ME.role]||"")+(ME.stn?" · "+ME.stn:"");
   if(!CAN){$("newc").hidden=true;$("neww").hidden=true}
@@ -444,10 +449,10 @@ function renderAudit(){
   var t=$("atbl");t.textContent="";thead(t,["الوقت","المستخدم","العملية","النوع","الرقم","التفاصيل"]);
   var tb=document.createElement("tbody");t.appendChild(tb);
   if(!au.length){empty(tb,6,"لا توجد عمليات بعد.");return}
-  au.forEach(function(a){
+  au.filter(function(a){var f=$("apf").value;return !f||a.act===f}).forEach(function(a){
     var tr=document.createElement("tr");
     tdx(tr,new Date(a.at).toLocaleString("ar"),"nw");tdx(tr,a.uname,"nm");tdx(tr,ACTN[a.act]||a.act,"nw");tdx(tr,ENTN[a.ent]||a.ent,"nw");
-    tdx(tr,a.ent==="complaints"?"DR-"+String(a.eid).padStart(4,"0"):a.eid,"nw");tdx(tr,a.info);tb.appendChild(tr);
+    tdx(tr,(a.ent==="complaints"||a.ent==="complaint_notes"||a.ent==="attachments")&&a.eid?"DR-"+String(a.eid).padStart(4,"0"):a.eid,"nw");tdx(tr,a.info);tb.appendChild(tr);
   });
 }
 function resetU(){editU=null;["ue","un","up"].forEach(function(i){$(i).value=""});$("ue").disabled=false;$("ur").value="manager";$("ust").value="";$("uactive").value="1";$("utitle").textContent="مستخدم جديد"}
@@ -557,6 +562,18 @@ function uploadFiles(cid,files){
     return shrink(f).then(function(b){return fetch("/api/attachments/"+cid+"?name="+encodeURIComponent(f.name||"image.jpg"),{method:"POST",headers:{"Content-Type":"image/jpeg"},body:b}).then(function(r){if(!r.ok)bad++})}).catch(function(){bad++});
   })},Promise.resolve()).then(function(){delete attC[cid];if(bad)alert("تعذّر رفع "+bad+" صورة (الحد 6 صور لكل شكوى، ويجب أن تكون الملفات صورًا).")});
 }
+$("apf").onchange=renderAudit;
+$("apb").onclick=function(){
+  var d=$("apd").value,label=$("apd").options[$("apd").selectedIndex].text;
+  var t=prompt("سيتم محو العمليات ("+label+") نهائيًا ولا يمكن التراجع، ويُسجَّل أثر لعملية المحو.\nلتأكيد المحو اكتب: محو");
+  if(t===null)return;
+  if(t.trim()!=="محو"){$("apm").textContent="لم يتم المحو: لم تكتب كلمة التأكيد.";return}
+  fetch("/api/audit?days="+d+"&confirm=1",{method:"DELETE"}).then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j}})})
+  .then(function(x){if(!x.ok){$("apm").textContent="تعذّر المحو.";return}
+    $("apm").textContent="تم محو "+x.j.deleted+" عملية.";
+    return api("GET","/api/audit").then(function(l){au=l;sigA="";renderAudit()})})
+  .catch(function(){$("apm").textContent="تعذّر المحو."});
+};
 $("q").oninput=render;$("fs").onchange=render;
 $("ccancel").onclick=resetC;
 $("add").onclick=function(){
