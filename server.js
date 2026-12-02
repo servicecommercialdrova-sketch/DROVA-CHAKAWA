@@ -25,7 +25,11 @@ const h = fn => async (req, res) => {
   try { await fn(req, res); }
   catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'exists' }); console.error(e); res.sendStatus(500); }
 };
-const audit = (req, act, ent, eid, info) => pool.query(
+// سجل العمليات يخص الشكاوى فقط (لا دخول ولا خروج ولا مستخدمين ولا عمال)
+const AUDIT_ENT = ['complaints', 'complaint_notes', 'attachments', 'worker_alert', 'backup', 'audit'];
+const AUD_LBL = { status: 'الحالة', sev: 'الخطورة', assignee: 'المسؤول', due: 'الاستحقاق', desc: 'التفاصيل', cat: 'النوع', worker: 'العامل', stn: 'المحطة', dept: 'المنطقة', trk: 'رقم الشحنة', cphone: 'هاتف الزبون' };
+const AUD_ST = { new: 'جديدة', rev: 'قيد المراجعة', done: 'تم الحل', rej: 'مرفوضة' };
+const audit = (req, act, ent, eid, info) => !AUDIT_ENT.includes(ent) ? Promise.resolve() : pool.query(
   'INSERT INTO audit (uid, uname, act, ent, eid, info, "at") VALUES ($1,$2,$3,$4,$5,$6,$7)',
   [req.user ? req.user.id : null, req.user ? (req.user.name || req.user.email) : '', act, ent, String(eid == null ? '' : eid), String(info || '').slice(0, 500), Date.now()]
 ).catch(e => console.error('audit', e.message));
@@ -57,10 +61,14 @@ app.post('/login', h(async (req, res) => {
   const r = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1 AND active', [email]);
   const u = r.rows[0];
   const ok = !!u && (checkPw(pass, u.pwd) || (email === EMAIL && eq(pass, pw))); // المدير الأول: كلمة ADMIN_PASSWORD تعمل دائمًا للاسترجاع
-  if (!ok) { t.n++; tries.set(req.ip, t); return res.status(401).json({ error: 'البريد أو كلمة المرور غير صحيحة.' }); }
+  if (!ok) { t.n++; tries.set(req.ip, t); audit({ user: { id: u ? u.id : null, name: email || '(بدون بريد)' } }, 'fail', 'user', u ? u.id : '', 'محاولة دخول فاشلة من ' + req.ip); return res.status(401).json({ error: 'البريد أو كلمة المرور غير صحيحة.' }); }
   tries.delete(req.ip); setSid(req, res, u.id); audit({ user: u }, 'login', 'user', u.id, ''); res.json({ ok: true });
 }));
-app.post('/logout', (req, res) => { res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0'); res.json({ ok: true }); });
+app.post('/logout', h(async (req, res) => {
+  const uid = sessionUid(req);
+  if (uid) { const u = (await pool.query('SELECT name, email FROM users WHERE id = $1', [uid])).rows[0]; if (u) audit({ user: { id: uid, name: u.name || u.email } }, 'logout', 'user', uid, ''); }
+  res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0'); res.json({ ok: true });
+}));
 app.get('/submit', (req, res) => res.type('html').send(SUBMIT_HTML));
 app.get('/sumbit', (req, res) => res.redirect('/submit')); // تصحيح الخطأ الإملائي الشائع
 app.post('/public/submit', express.json({ limit: '2500kb' }), h(async (req, res) => {
@@ -88,6 +96,7 @@ app.post('/public/submit', express.json({ limit: '2500kb' }), h(async (req, res)
     const buf = Buffer.from(mm[1], 'base64'); if (!isJpeg(buf) || buf.length > 500 * 1024) continue;
     await pool.query('INSERT INTO attachments (cid, name, mime, size, data, src, "at") VALUES ($1,$2,$3,$4,$5,$6,$7)', [r.rows[0].id, 'customer.jpg', 'image/jpeg', buf.length, buf, 'public', now]);
   }
+  audit({ user: { id: null, name: 'نموذج الزبائن' } }, 'create', 'complaints', r.rows[0].id, 'شكوى واردة من النموذج العام');
   checkWorkerThreshold(String(b.worker || 'غير محدد').slice(0, 200)).catch(e => console.error('threshold', e.message));
   notify('شكوى جديدة من النموذج العام ' + code + '\nالمحطة: ' + (b.stn || '-') + '\nالنوع: ' + (b.cat || '-'));
   res.status(201).json({ ok: true, code });
@@ -153,7 +162,7 @@ async function tgHandle(text) {
       if (!n || !st) return 'اكتب: /status 13 done (القيم: new, rev, done, rej)';
       const r = await pool.query('UPDATE complaints SET status = $1 WHERE id = $2', [st, n]);
       if (!r.rowCount) return 'لا توجد شكوى بهذا الرقم.';
-      tgAudit('update', n, 'status -> ' + st + ' (Telegram)'); return tgCode(n) + ' أصبحت: ' + TG_ST[st];
+      tgAudit('update', n, 'الحالة: ' + TG_ST[st] + ' (عبر Telegram)'); return tgCode(n) + ' أصبحت: ' + TG_ST[st];
     }
     default: return 'أمر غير معروف. اكتب /help';
   }
@@ -271,12 +280,25 @@ app.delete('/api/users/:id', needAdmin, h(async (req, res) => {
   await pool.query('DELETE FROM users WHERE id = $1', [id]); audit(req, 'delete', 'user', id, cur.email); res.json({ ok: true });
 }));
 app.get('/api/audit', needAdmin, h(async (req, res) => {
-  res.json((await pool.query('SELECT id, uname, act, ent, eid, info, "at" FROM audit ORDER BY id DESC LIMIT 300')).rows);
+  res.json((await pool.query('SELECT id, uname, act, ent, eid, info, "at" FROM audit WHERE ent = ANY($1) ORDER BY id DESC LIMIT 300', [AUDIT_ENT])).rows);
+}));
+app.delete('/api/audit', needAdmin, h(async (req, res) => { // محو العمليات (للمدير فقط، ويبقى أثر لعملية المحو نفسها)
+  const days = Number(req.query.days);
+  if (!Number.isInteger(days) || days < 0 || days > 3650 || req.query.confirm !== '1') return res.status(400).json({ error: 'bad input' });
+  const r = days === 0 ? await pool.query('DELETE FROM audit') : await pool.query('DELETE FROM audit WHERE "at" < $1', [Date.now() - days * 86400000]);
+  const what = days ? 'أقدم من ' + days + ' يومًا' : 'الكل';
+  await audit(req, 'delete', 'audit', '', 'محو ' + r.rowCount + ' عملية (' + what + ')');
+  notify('تنبيه أمني: ' + (req.user.name || req.user.email) + ' محا ' + r.rowCount + ' عملية من سجل العمليات (' + what + ').');
+  res.json({ deleted: r.rowCount });
+}));
+app.post('/api/log-export', h(async (req, res) => { // يُبلِّغ به المتصفح عند تصدير CSV (يُولَّد في المتصفح)
+  audit(req, 'export', 'complaints', '', 'CSV - ' + (parseInt((req.body || {}).count, 10) || 0) + ' شكوى'); res.json({ ok: true });
 }));
 app.get('/api/backup.json', needAdmin, h(async (req, res) => {
   const q = async t => (await pool.query(`SELECT * FROM ${t} ORDER BY id`)).rows;
   const data = { exported_at: new Date().toISOString(), complaints: await q('complaints'), workers: await q('workers'), notes: await q('complaint_notes'),
     users: (await q('users')).map(u => ({ id: u.id, email: u.email, name: u.name, role: u.role, stn: u.stn, active: u.active })) };
+  audit(req, 'export', 'backup', '', 'نسخة احتياطية JSON');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="drova-backup-' + new Date().toISOString().slice(0, 10) + '.json"');
   res.send(JSON.stringify(data, null, 1));
@@ -305,13 +327,13 @@ app.post('/api/attachments/:cid', needWrite, express.raw({ type: 'image/*', limi
   if ((await pool.query('SELECT COUNT(*)::int AS n FROM attachments WHERE cid = $1', [cid])).rows[0].n >= 6) return res.status(400).json({ error: 'max 6 images' });
   const r = await pool.query('INSERT INTO attachments (cid, name, mime, size, data, src, "at") VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
     [cid, String(req.query.name || 'image.jpg').slice(0, 200), 'image/jpeg', buf.length, buf, 'staff', Date.now()]);
-  audit(req, 'create', 'attachments', r.rows[0].id, 'DR-' + String(cid).padStart(4, '0')); res.status(201).json({ id: r.rows[0].id });
+  audit(req, 'create', 'attachments', cid, 'إضافة صورة'); res.status(201).json({ id: r.rows[0].id });
 }));
 app.delete('/api/attachments/:id', needWrite, h(async (req, res) => {
   if (!/^\d+$/.test(req.params.id)) return res.sendStatus(400);
   const stn = req.user.stn;
-  await pool.query('DELETE FROM attachments WHERE id = $1' + (stn ? ' AND cid IN (SELECT id FROM complaints WHERE stn = $2)' : ''), stn ? [req.params.id, stn] : [req.params.id]);
-  audit(req, 'delete', 'attachments', req.params.id, ''); res.json({ ok: true });
+  const dr = await pool.query('DELETE FROM attachments WHERE id = $1' + (stn ? ' AND cid IN (SELECT id FROM complaints WHERE stn = $2)' : '') + ' RETURNING cid', stn ? [req.params.id, stn] : [req.params.id]);
+  audit(req, 'delete', 'attachments', dr.rows[0] ? dr.rows[0].cid : '', 'حذف صورة'); res.json({ ok: true });
 }));
 
 // ===== الشكاوى والعمال والملاحظات =====
@@ -339,6 +361,7 @@ app.get('/api/export.xlsx', h(async (req, res) => {
   const stn = req.user.stn;
   const r = await pool.query('SELECT * FROM complaints WHERE "at" >= $1 AND "at" <= $2' + (stn ? ' AND stn = $3' : '') + ' ORDER BY "at" DESC', stn ? [from, to, stn] : [from, to]);
   const rows = r.rows.map(x => out(T.complaints, x));
+  audit(req, 'export', 'complaints', '', 'Excel - ' + rows.length + ' شكوى');
   const ST = { new: 'جديدة', rev: 'قيد المراجعة', done: 'تم الحل', rej: 'مرفوضة' }, SV = { low: 'منخفضة', mid: 'متوسطة', high: 'عالية' };
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('الشكاوى', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 4 }] });
@@ -391,7 +414,7 @@ app.post('/api/:c', needWrite, h(async (req, res) => {
   const ks = Object.keys(d);
   const r = await pool.query(`INSERT INTO ${req.t.table} (${ks.map(k => `"${k}"`).join(',')}) VALUES (${ks.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, ks.map(k => d[k]));
   const id = r.rows[0].id;
-  audit(req, 'create', req.t.table, id, d.worker ? d.worker + ' - ' + (d.cat || '') : (d.name || ('cid ' + d.cid)));
+  audit(req, 'create', req.t.table, isN ? d.cid : id, d.worker ? 'تسجيل شكوى: ' + d.worker + ' - ' + (d.cat || '') : (isN ? 'ملاحظة متابعة' : (d.name || '')));
   if (req.t.table === 'complaints') checkWorkerThreshold(d.worker).catch(e => console.error('threshold', e.message));
   if (req.t.table === 'complaints' && d.sev === 'high') notify('شكوى عالية الخطورة DR-' + String(id).padStart(4, '0') + '\nالعامل: ' + d.worker + '\nالمحطة: ' + (d.stn || '-') + '\nالنوع: ' + (d.cat || '-'));
   res.status(201).json({ id });
@@ -407,16 +430,17 @@ app.patch('/api/:c/:id', needWrite, h(async (req, res) => {
     if (stn) { sql += ` AND stn = $${ks.length + 2}`; vals.push(stn); }
     await pool.query(sql, vals);
   }
-  audit(req, 'update', req.t.table, req.params.id, ks.join(',') + (d.status ? ' -> ' + d.status : ''));
+  audit(req, 'update', req.t.table, req.params.id, [ks.filter(k => k !== 'status').length ? 'تعديل: ' + ks.filter(k => k !== 'status').map(k => AUD_LBL[k] || k).join('، ') : '', d.status ? 'الحالة: ' + (AUD_ST[d.status] || d.status) : ''].filter(Boolean).join(' | '));
   res.json({ ok: true });
 }));
 app.delete('/api/:c/:id', needWrite, h(async (req, res) => {
   const stn = req.user.stn, isN = req.t.table === 'complaint_notes';
   if (isN && req.user.role !== 'admin') return res.sendStatus(403);
+  let who = ''; if (req.t.table === 'complaints') { const w = await pool.query('SELECT worker FROM complaints WHERE id = $1', [req.params.id]); who = (w.rows[0] && w.rows[0].worker) || ''; }
   let sql = `DELETE FROM ${req.t.table} WHERE id = $1`; const vals = [req.params.id];
   if (stn && !isN) { sql += ' AND stn = $2'; vals.push(stn); }
   await pool.query(sql, vals);
-  audit(req, 'delete', req.t.table, req.params.id, ''); res.json({ ok: true });
+  audit(req, 'delete', req.t.table, req.params.id, who ? 'حذف شكوى: ' + who : ''); res.json({ ok: true });
 }));
 app.use(express.static(path.join(__dirname, 'public')));
 
